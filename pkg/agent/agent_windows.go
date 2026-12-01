@@ -178,6 +178,18 @@ func (a *Agent) Close() error { return a.close() }
 // capture-only).
 func (a *Agent) RulesLoaded() int { return a.rulesLoaded }
 
+// RuleCoverage reports, per compiled rule, the event names and categories it
+// can fire on (nil when capture-only). The host agent compares it with the
+// events OnEvent actually receives: OnEvent sees exactly the stream the rule
+// engine evaluates, so a referenced event that never arrives means the rule is
+// loaded but cannot fire (lanbleed/sec-tool#1176).
+func (a *Agent) RuleCoverage() []rules.RuleCoverage {
+	if a.engine == nil {
+		return nil
+	}
+	return a.engine.Coverage()
+}
+
 func (a *Agent) WaitReady(ctx context.Context) error {
 	select {
 	case err := <-a.ready:

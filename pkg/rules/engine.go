@@ -21,6 +21,7 @@ package rules
 import (
 	"expvar"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -68,6 +69,9 @@ type Engine struct {
 	compiler *compiler
 
 	matchFunc RuleMatchFunc
+
+	// coverage records, per compiled rule, the events it can fire on.
+	coverage []RuleCoverage
 }
 
 type ruleMatch struct {
@@ -195,6 +199,7 @@ func (e *Engine) Compile() (*config.RulesCompileResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.coverage = make([]RuleCoverage, 0, len(filters))
 
 	for c, f := range filters {
 		var ss *sequenceState
@@ -209,6 +214,7 @@ func (e *Engine) Compile() (*config.RulesCompileResult, error) {
 			e.filters.sequences = append(e.filters.sequences, fltr)
 		}
 
+		e.coverage = append(e.coverage, newRuleCoverage(c, f, !fltr.isScoped() && ss == nil))
 		if !fltr.isScoped() {
 			log.Warnf("%q rule doesn't have "+
 				"event type or event category condition! "+
@@ -243,6 +249,8 @@ func (e *Engine) Compile() (*config.RulesCompileResult, error) {
 			}
 		}
 	}
+
+	sort.Slice(e.coverage, func(i, j int) bool { return e.coverage[i].ID < e.coverage[j].ID })
 
 	return rs, nil
 }
