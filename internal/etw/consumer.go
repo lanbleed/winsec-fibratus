@@ -73,6 +73,29 @@ func (c *Consumer) Close() error {
 	return c.processors.Close()
 }
 
+// approve hands the raw record to the approvers and returns the record and
+// event type that continue down the pipeline. An approver may release a
+// different record than the one it was given: the file system approver holds
+// every CreateFile back and releases it when the matching FileOpEnd arrives.
+// The event type must follow the released record, not the trigger. Typing the
+// released CreateFile as FileOpEnd (a state-only type) made the consumer drop
+// it as a state event, so no CreateFile ever reached listeners or the rule
+// engine (lanbleed/sec-tool#1176).
+func (c *Consumer) approve(r *etw.EventRecord, etype event.Type) (*etw.EventRecord, event.Type, bool) {
+	rec, approved := c.approvers.Approve(r)
+	if !approved {
+		return rec, etype, false
+	}
+	if rec != r {
+		etype = event.NewTypeFromEventRecord(rec)
+		if etype == event.Unknown {
+			c.approvers.Cleanup(rec)
+			return rec, etype, false
+		}
+	}
+	return rec, etype, true
+}
+
 func (c *Consumer) ProcessEvent(r *etw.EventRecord) error {
 	if c.isClosing {
 		return nil
@@ -86,7 +109,7 @@ func (c *Consumer) ProcessEvent(r *etw.EventRecord) error {
 		return nil
 	}
 
-	rec, approved := c.approvers.Approve(r)
+	rec, etype, approved := c.approve(r, etype)
 	if !approved {
 		return nil
 	}
