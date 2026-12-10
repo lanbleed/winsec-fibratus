@@ -22,6 +22,7 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -87,6 +88,7 @@ type EventSource struct {
 	filter    filter.Filter
 	listeners []event.Listener
 
+	mu       sync.Mutex
 	isClosed bool
 }
 
@@ -248,7 +250,9 @@ func (e *EventSource) Open(config *config.Config) error {
 		for _, lis := range e.listeners {
 			consumer.q.RegisterListener(lis)
 		}
+		e.mu.Lock()
 		e.consumers = append(e.consumers, consumer)
+		e.mu.Unlock()
 
 		// Open the trace and assign a consumer
 		err = t.Open(consumer, e.errs)
@@ -287,17 +291,23 @@ func (e *EventSource) Open(config *config.Config) error {
 // signal the event callback to stop consuming more events.
 // Finally, the trace is stopped along with all event consumers.
 func (e *EventSource) Close() error {
+	e.mu.Lock()
 	if e.isClosed {
+		e.mu.Unlock()
 		return nil
 	}
+	e.isClosed = true
+	consumers := append([]*Consumer(nil), e.consumers...)
+	traces := append([]Trace(nil), e.traces...)
+	e.mu.Unlock()
 
-	for _, consumer := range e.consumers {
+	for _, consumer := range consumers {
 		if err := consumer.Close(); err != nil {
 			log.Warnf("couldn't close consumer: %v", err)
 		}
 	}
 
-	for _, trace := range e.traces {
+	for _, trace := range traces {
 		if !trace.IsStarted() {
 			continue
 		}
@@ -315,8 +325,6 @@ func (e *EventSource) Close() error {
 	}
 
 	close(e.stop)
-
-	e.isClosed = true
 
 	return e.sequencer.Shutdown()
 }
@@ -341,9 +349,13 @@ func (e *EventSource) SetFilter(f filter.Filter) {
 // RegisterEventListener registers a new event listener for each consumer queue.
 // The event is pushed to the output queue if at least one of the listeners allows.
 func (e *EventSource) RegisterEventListener(lis event.Listener) {
+	e.mu.Lock()
 	e.listeners = append(e.listeners, lis)
+	e.mu.Unlock()
 }
 
 func (e *EventSource) addTrace(trace Trace) {
+	e.mu.Lock()
 	e.traces = append(e.traces, trace)
+	e.mu.Unlock()
 }
