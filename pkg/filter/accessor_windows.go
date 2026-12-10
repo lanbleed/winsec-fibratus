@@ -66,7 +66,12 @@ func getParentPs(e *event.Event) *pstypes.PS {
 	if e.PS == nil {
 		return nil
 	}
-	return e.PS.Parent
+	// The snapshotter writes Parent under PS.Lock; the accessor read raced with
+	// it (stw#91).
+	e.PS.RLock()
+	parent := e.PS.Parent
+	e.PS.RUnlock()
+	return parent
 }
 
 func (e *evtAccessor) Get(f Field, evt *event.Event) (params.Value, error) {
@@ -125,7 +130,10 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.Exe, nil
+		ps.RLock()
+		exe := ps.Exe
+		ps.RUnlock()
+		return exe, nil
 	case fields.PsArgs:
 		ps := e.PS
 		if ps == nil {
@@ -200,10 +208,12 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
+		ps.RLock()
 		mods := make([]string, 0, len(ps.Modules))
 		for _, m := range ps.Modules {
 			mods = append(mods, m.Name)
 		}
+		ps.RUnlock()
 		return mods, nil
 	case fields.PsUUID:
 		ps := e.PS
@@ -263,7 +273,10 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if parent == nil {
 			return nil, ErrPsNil
 		}
-		return parent.Exe, nil
+		parent.RLock()
+		exe := parent.Exe
+		parent.RUnlock()
+		return exe, nil
 	case fields.PsParentArgs:
 		parent := getParentPs(e)
 		if parent == nil {
@@ -356,7 +369,10 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.TokenIntegrityLevel, nil
+		ps.RLock()
+		til := ps.TokenIntegrityLevel
+		ps.RUnlock()
+		return til, nil
 	case fields.PsTokenElevationType:
 		ps := e.PS
 		if ps == nil {
@@ -374,7 +390,10 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.TokenIntegrityLevel, nil
+		ps.RLock()
+		til := ps.TokenIntegrityLevel
+		ps.RUnlock()
+		return til, nil
 	case fields.PsParentTokenElevationType:
 		ps := getParentPs(e)
 		if ps == nil {

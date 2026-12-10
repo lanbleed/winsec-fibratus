@@ -85,12 +85,16 @@ type ObjectTypesInformation struct {
 }
 
 // First returns the first object type structure.
+//
+//go:nocheckptr
 func (o *ObjectTypesInformation) First() *ObjectTypeInformation {
 	p := unsafe.Pointer(uintptr(unsafe.Pointer(o)) + (unsafe.Sizeof(ObjectTypesInformation{})+typesize.Pointer()-1)&^(typesize.Pointer()-1))
 	return (*ObjectTypeInformation)(p)
 }
 
 // Next returns the next object type structure given the previous structure pointer.
+//
+//go:nocheckptr
 func (*ObjectTypesInformation) Next(typ *ObjectTypeInformation) *ObjectTypeInformation {
 	align := (uintptr(typ.TypeName.MaximumLength) + typesize.Pointer() - 1) &^ (typesize.Pointer() - 1)
 	offset := uintptr(unsafe.Pointer(typ)) + unsafe.Sizeof(ObjectTypeInformation{})
