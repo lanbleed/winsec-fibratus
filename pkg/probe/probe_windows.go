@@ -97,6 +97,11 @@ type Probe struct {
 
 	errs chan error
 
+	// onError is an optional observer for runtime errors. It is invoked in
+	// addition to the log so embedders (pkg/agent) can surface sensor failures
+	// through their own health channel without parsing logs.
+	onError func(error)
+
 	rs *config.RulesCompileResult
 
 	pipeline *pipeline.Pipeline
@@ -285,9 +290,7 @@ func (p *Probe) Start() error {
 			case <-p.ctx.Done():
 				return
 			case err := <-p.errs:
-				if err != nil && !errors.Is(err, filter.ErrEventFilteredOut) {
-					log.Errorf("probe runtime error: %v", err)
-				}
+				p.reportError(err)
 			}
 		}
 	}()
@@ -303,6 +306,18 @@ func (p *Probe) Start() error {
 	}
 
 	return nil
+}
+
+// reportError forwards a runtime error to the optional observer and logs it.
+// Filtered-out events are neither logged nor reported (they are not failures).
+func (p *Probe) reportError(err error) {
+	if err == nil || errors.Is(err, filter.ErrEventFilteredOut) {
+		return
+	}
+	if p.onError != nil {
+		p.onError(err)
+	}
+	log.Errorf("probe runtime error: %v", err)
 }
 
 // Close flushes and stops the trace sessions, closes the pipeline, and waits for
@@ -1117,6 +1132,13 @@ func (p *Probe) Handle(evt *event.Event) {
 }
 
 // New builds the new probe.
+// SetErrorHandler installs an optional callback for runtime capture errors.
+// The callback runs on the probe's error goroutine and must not block; it is
+// invoked in addition to the regular log line.
+func (p *Probe) SetErrorHandler(fn func(error)) {
+	p.onError = fn
+}
+
 func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Probe, error) {
 	if psnap == nil {
 		return nil, errors.New("probe: process snapshotter is required")
