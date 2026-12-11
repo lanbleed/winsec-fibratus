@@ -8,15 +8,18 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/rabbitstack/fibratus/internal/etw"
+	"github.com/rabbitstack/fibratus/internal/evasion"
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/fs"
 	"github.com/rabbitstack/fibratus/pkg/handle"
+	"github.com/rabbitstack/fibratus/pkg/probe"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/rules"
-	"github.com/rabbitstack/fibratus/pkg/source"
+	"github.com/rabbitstack/fibratus/pkg/symbolize"
 	"github.com/rabbitstack/fibratus/pkg/util/signature"
 	log "github.com/sirupsen/logrus"
 )
@@ -37,17 +40,38 @@ type Agent struct {
 	cfg    Config
 	h      Handlers
 	engine *rules.Engine
-	src    source.EventSource
+	probe  *probe.Probe
 	psnap  ps.Snapshotter
 	hsnap  handle.Snapshotter
 	fcfg   *config.Config
 	once   sync.Once
 
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	ready     chan error
 	readyOnce sync.Once
 }
 
-// New validates the configuration and builds the engine/source. It does not
+// facadeHandlerID names the host-agent forward handler. It is not part of the
+// fibratus handler registry (those IDs drive the built-in pipeline), so a value
+// outside the registry namespace keeps the two apart.
+const facadeHandlerID probehandlers.ID = 200
+
+// eventForwarder hands every enriched event to the host callback, in front of
+// the rule engine (the embedded agent's historical order: OnEvent, then rules).
+type eventForwarder struct{ a *Agent }
+
+func (eventForwarder) ID() probehandlers.ID { return facadeHandlerID }
+
+func (f eventForwarder) HandleEvent(ev *event.Event) error {
+	if f.a.h.OnEvent != nil {
+		f.a.h.OnEvent(ev)
+	}
+	return nil
+}
+
+// New validates the configuration and builds the engine/probe. It does not
 // start capture; call Run for that.
 func New(cfg Config, h Handlers) (*Agent, error) {
 	if cfg.BufferSize == 0 {
@@ -95,64 +119,68 @@ func New(cfg Config, h Handlers) (*Agent, error) {
 		engine.RegisterMatchFunc(h.OnAlert)
 	}
 
-	src := etw.NewEventSource(psnap, hsnap, fcfg, compileResult)
-	return &Agent{cfg: cfg, h: h, engine: engine, src: src, psnap: psnap, hsnap: hsnap, fcfg: fcfg, ready: make(chan error, 1)}, nil
+	ctx, cancel := context.WithCancel(context.Background())
+	p, err := probe.New(ctx, psnap, fcfg)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("agent: probe: %w", err)
+	}
+	if err := p.Init(compileResult); err != nil {
+		cancel()
+		_ = p.Close()
+		return nil, fmt.Errorf("agent: probe init: %w", err)
+	}
+	a := &Agent{
+		cfg: cfg, h: h, engine: engine, probe: p, psnap: psnap, hsnap: hsnap,
+		fcfg: fcfg, ctx: ctx, cancel: cancel, ready: make(chan error, 1),
+	}
+	// Keep the host-visible health signal: runtime capture errors reach the
+	// same OnError the old event source fed, in addition to the probe log.
+	p.SetErrorHandler(func(err error) {
+		if a.h.OnError != nil {
+			a.h.OnError(err)
+		}
+	})
+	return a, nil
 }
 
-// Run starts the ETW capture and blocks until ctx is cancelled.
+// Run starts the capture and blocks until ctx is cancelled.
 func (a *Agent) Run(ctx context.Context) error {
-	if err := a.src.Open(a.fcfg); err != nil {
+	// Mirror the bootstrap wiring: the probe only dispatches, the handlers are
+	// registered by the embedder. Order matches the bootstrap, with the host
+	// callback ahead of the rule engine (OnEvent, then rules).
+	fltr, err := filter.NewFromCLI(nil, a.fcfg)
+	if err != nil {
 		a.signalReady(err)
 		_ = a.close()
-		return fmt.Errorf("agent: open event source: %w", err)
+		return fmt.Errorf("agent: filter: %w", err)
+	}
+	if a.fcfg.EventSource.StackEnrichment {
+		a.probe.AddEventHandler(symbolize.NewSymbolizer(symbolize.NewDebugHelpResolver(a.fcfg), a.psnap, a.fcfg))
+	}
+	if a.fcfg.Evasion.Enabled {
+		a.probe.AddEventHandler(evasion.NewScanner(a.fcfg.Evasion))
+	}
+	if fltr != nil {
+		a.probe.AddEventHandler(filter.NewEvalEventHandler(fltr))
+	}
+	if a.h.OnEvent != nil {
+		a.probe.AddEventHandler(eventForwarder{a})
+	}
+	if a.engine != nil {
+		a.probe.AddEventHandler(a.engine)
+	}
+
+	if err := a.probe.Start(); err != nil {
+		a.signalReady(err)
+		_ = a.close()
+		return fmt.Errorf("agent: start probe: %w", err)
 	}
 	a.signalReady(nil)
 	defer a.close()
 
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case err, ok := <-a.src.Errors():
-				if !ok {
-					return
-				}
-				if err == nil {
-					continue
-				}
-				if a.h.OnError != nil {
-					a.h.OnError(err)
-					continue
-				}
-				log.WithError(err).Warn("agent: capture error")
-			}
-		}
-	}()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case ev, ok := <-a.src.Events():
-			if !ok {
-				return nil
-			}
-			if ev == nil {
-				continue
-			}
-			if a.h.OnEvent != nil {
-				a.h.OnEvent(ev)
-			}
-			if a.engine != nil {
-				if _, err := a.engine.ProcessEvent(ev); err != nil {
-					// Alerts are delivered through OnAlert; a rule-processing
-					// error must not stop the capture loop.
-					log.WithError(err).Warn("agent: rule engine process event")
-				}
-			}
-		}
-	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // Close stops the sensor. Safe to call more than once.
@@ -175,7 +203,10 @@ func (a *Agent) signalReady(err error) {
 func (a *Agent) close() error {
 	var err error
 	a.once.Do(func() {
-		err = a.src.Close()
+		a.cancel()
+		if a.probe != nil {
+			err = a.probe.Close()
+		}
 		if a.engine != nil {
 			a.engine.Close()
 		}
