@@ -378,13 +378,15 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.TokenElevationType, nil
+		elevationType, _ := ps.GetTokenElevation()
+		return elevationType, nil
 	case fields.PsTokenIsElevated:
 		ps := e.PS
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.IsTokenElevated, nil
+		_, elevated := ps.GetTokenElevation()
+		return elevated, nil
 	case fields.PsParentTokenIntegrityLevel:
 		ps := getParentPs(e)
 		if ps == nil {
@@ -399,13 +401,15 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.TokenElevationType, nil
+		elevationType, _ := ps.GetTokenElevation()
+		return elevationType, nil
 	case fields.PsParentTokenIsElevated:
 		ps := getParentPs(e)
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.IsTokenElevated, nil
+		_, elevated := ps.GetTokenElevation()
+		return elevated, nil
 	case fields.PsAncestors:
 		if e.PS != nil {
 			ancestors := make([]*pstypes.PS, 0)
@@ -421,12 +425,12 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		return nil, ErrPsNil
 	case fields.PsModules:
 		if e.PS != nil {
-			return e.PS.Modules, nil
+			return e.PS.GetModules(), nil
 		}
 		return nil, ErrPsNil
 	case fields.PsThreads:
 		if e.PS != nil {
-			return e.PS.Threads, nil
+			return e.PS.GetThreads(), nil
 		}
 		return nil, ErrPsNil
 	case fields.PsMmaps:
@@ -1078,21 +1082,24 @@ func (pa *peAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 	}
 
 	var p *pe.PE
-	if e.PS != nil && e.PS.PE != nil {
-		p = e.PS.PE
+	var exe string
+	if e.PS != nil {
+		// PE and Exe are written by other goroutines (lazy parse below,
+		// snapshotter enrichment): read both under the process lock.
+		p = e.PS.GetPE()
+		exe = e.PS.GetExe()
 	}
 
 	// PE enrichment is likely disabled. Load PE data lazily
 	// by only requesting parsing of the PE directories that
 	// are relevant to the fields present in the expression.
-	if e.PS != nil && e.PS.Exe != "" && p == nil {
+	if e.PS != nil && exe != "" && p == nil {
 		var err error
-		exe := e.PS.Exe
 		p, err = pe.ParseFile(exe, pa.parserOpts()...)
 		if err != nil {
 			return nil, err
 		}
-		e.PS.PE = p
+		p = e.PS.SetPEIfNil(p)
 	}
 
 	// here we determine if the PE was tampered. This check

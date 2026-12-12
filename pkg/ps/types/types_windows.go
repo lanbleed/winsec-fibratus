@@ -161,9 +161,74 @@ func querySequenceNumber(pid uint32) uint64 {
 	return binary.BigEndian.Uint64(seq.Seq[:])
 }
 
+// GetTokenIntegrityLevel returns the token integrity level under the read
+// lock (the snapshotter enriches it under ps.Lock).
+func (ps *PS) GetTokenIntegrityLevel() string {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.TokenIntegrityLevel
+}
+
+// GetTokenElevation returns the token elevation type and the elevated flag
+// under the read lock (the snapshotter enriches both under ps.Lock).
+func (ps *PS) GetTokenElevation() (string, bool) {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.TokenElevationType, ps.IsTokenElevated
+}
+
+// GetModules returns a copy of the loaded modules taken under the read lock.
+// The live slice is appended to and compacted in place by AddModule and
+// RemoveModule, so it must not escape to filters or serializers.
+func (ps *PS) GetModules() []Module {
+	ps.RLock()
+	defer ps.RUnlock()
+	if ps.Modules == nil {
+		return nil
+	}
+	mods := make([]Module, len(ps.Modules))
+	copy(mods, ps.Modules)
+	return mods
+}
+
+// GetThreads returns a copy of the thread map taken under the read lock
+// (AddThread/RemoveThread write it under ps.Lock).
+func (ps *PS) GetThreads() map[uint32]Thread {
+	ps.RLock()
+	defer ps.RUnlock()
+	if ps.Threads == nil {
+		return nil
+	}
+	threads := make(map[uint32]Thread, len(ps.Threads))
+	for tid, t := range ps.Threads {
+		threads[tid] = t
+	}
+	return threads
+}
+
+// GetPE returns the PE metadata under the read lock.
+func (ps *PS) GetPE() *pe.PE {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.PE
+}
+
+// SetPEIfNil stores p as the PE metadata unless another goroutine already
+// stored one, and returns the stored value. Lazy PE parsing in the filter
+// accessor can run on several goroutines for the same process.
+func (ps *PS) SetPEIfNil(p *pe.PE) *pe.PE {
+	ps.Lock()
+	defer ps.Unlock()
+	if ps.PE == nil {
+		ps.PE = p
+	}
+	return ps.PE
+}
+
 // String returns a string representation of the process' state.
 func (ps *PS) String() string {
-	parent := ps.Parent
+	parent := ps.GetParent()
+	exe, til := ps.GetExe(), ps.GetTokenIntegrityLevel()
 	if parent != nil {
 		return fmt.Sprintf(`
 		Pid:  %d
@@ -188,10 +253,10 @@ func (ps *PS) String() string {
 			parent.Name,
 			ps.Cmdline,
 			parent.Cmdline,
-			ps.Exe,
+			exe,
 			ps.Cwd,
 			ps.SID,
-			ps.TokenIntegrityLevel,
+			til,
 			ps.Username,
 			ps.Domain,
 			ps.Args,
@@ -218,10 +283,10 @@ func (ps *PS) String() string {
 		ps.Ppid,
 		ps.Name,
 		ps.Cmdline,
-		ps.Exe,
+		exe,
 		ps.Cwd,
 		ps.SID,
-		ps.TokenIntegrityLevel,
+		til,
 		ps.Username,
 		ps.Domain,
 		ps.Args,
@@ -233,7 +298,8 @@ func (ps *PS) String() string {
 // StringShort returns a string representation of the process' state
 // by removing some verbose attributes such as the env variables block.
 func (ps *PS) StringShort() string {
-	parent := ps.Parent
+	parent := ps.GetParent()
+	exe, til := ps.GetExe(), ps.GetTokenIntegrityLevel()
 	if parent != nil {
 		return fmt.Sprintf(`
 		Pid:  %d
@@ -257,7 +323,7 @@ func (ps *PS) StringShort() string {
 			parent.Name,
 			ps.Cmdline,
 			parent.Cmdline,
-			ps.Exe,
+			exe,
 			ps.Cwd,
 			ps.SID,
 			ps.Username,
@@ -286,10 +352,10 @@ func (ps *PS) StringShort() string {
 		ps.Ppid,
 		ps.Name,
 		ps.Cmdline,
-		ps.Exe,
+		exe,
 		ps.Cwd,
 		ps.SID,
-		ps.TokenIntegrityLevel,
+		til,
 		ps.Username,
 		ps.Domain,
 		ps.Args,
@@ -321,7 +387,7 @@ func (ps *PS) IsAppinfoSvc() bool {
 
 // IsSvchost returns true if this is the Service Host process.
 func (ps *PS) IsSvchost() bool {
-	return wildcard.Match(`?:\windows\system32\svchost.exe`, ps.Exe, false)
+	return wildcard.Match(`?:\windows\system32\svchost.exe`, ps.GetExe(), false)
 }
 
 // Thread stores metadata about a thread that's executing in process's address space.

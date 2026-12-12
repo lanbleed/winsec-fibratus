@@ -57,23 +57,23 @@ func newAlertProcess(e *event.Event) *alertProcess {
 		TID:            e.Tid,
 		PPID:           e.PS.Ppid,
 		Name:           e.PS.Name,
-		Exe:            e.PS.Exe,
+		Exe:            e.PS.GetExe(),
 		Cmdline:        e.PS.Cmdline,
 		Cwd:            e.PS.Cwd,
 		SID:            e.PS.SID,
 		Username:       e.PS.Username,
 		Domain:         e.PS.Domain,
 		SessionID:      e.PS.SessionID,
-		IntegrityLevel: e.PS.TokenIntegrityLevel,
+		IntegrityLevel: e.PS.GetTokenIntegrityLevel(),
 		IsWOW64:        e.PS.IsWOW64,
 		IsPackaged:     e.PS.IsPackaged,
 		IsProtected:    e.PS.IsProtected,
 		Ancestors:      make([]string, 0),
 	}
 	proc.Ancestors = append(proc.Ancestors, e.PS.Ancestors()...)
-	if e.PS.Parent != nil {
-		proc.Pname = e.PS.Parent.Name
-		proc.Pcmdline = e.PS.Parent.Cmdline
+	if parent := e.PS.GetParent(); parent != nil {
+		proc.Pname = parent.Name
+		proc.Pcmdline = parent.Cmdline
 	}
 	return proc
 }

@@ -401,7 +401,7 @@ func (f *Foreach) procMapValuer(segments []*BoundSegmentLiteral, proc *pstypes.P
 		case fields.NameSegment:
 			valuer[key] = proc.Name
 		case fields.ExeSegment:
-			valuer[key] = proc.Exe
+			valuer[key] = proc.GetExe()
 		case fields.CmdlineSegment:
 			valuer[key] = proc.Cmdline
 		case fields.ArgsSegment:

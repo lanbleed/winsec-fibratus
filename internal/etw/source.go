@@ -116,13 +116,16 @@ func NewEventSource(
 	return evs
 }
 
+// errSourceClosed is returned by Open when the source is (or gets) closed.
+var errSourceClosed = errors.New("event source is closed")
+
 // Open configures and starts traces and event consumers.
 func (e *EventSource) Open(config *config.Config) error {
 	e.mu.Lock()
 	closed := e.isClosed
 	e.mu.Unlock()
 	if closed {
-		return errors.New("event source is closed")
+		return errSourceClosed
 	}
 
 	// set up drop masks if the rule engine
@@ -262,7 +265,19 @@ func (e *EventSource) Open(config *config.Config) error {
 		for _, lis := range listeners {
 			consumer.q.RegisterListener(lis)
 		}
+		// Close may run concurrently and only sees what is registered
+		// when it takes the lock. Checking isClosed in the same critical
+		// section as the append (after t.Start) closes the window: either
+		// Close snapshots this consumer and stops the started trace, or
+		// Open sees the closed flag here and backs out itself.
 		e.mu.Lock()
+		if e.isClosed {
+			e.mu.Unlock()
+			if err := t.Stop(); err != nil {
+				log.Warnf("couldn't stop %s trace after concurrent close: %v", t.Name(), err)
+			}
+			return errSourceClosed
+		}
 		e.consumers = append(e.consumers, consumer)
 		e.mu.Unlock()
 
