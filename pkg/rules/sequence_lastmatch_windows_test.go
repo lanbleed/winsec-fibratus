@@ -3,7 +3,6 @@
 package rules
 
 import (
-	"sync"
 	"testing"
 	"time"
 
@@ -65,36 +64,22 @@ func TestSequenceLastMatchMonotonic(t *testing.T) {
 	require.True(t, evalLastMatch(ss, lastMatchEvent(event.CreateFile, t0.Add(-time.Hour+time.Second))))
 }
 
-// Under -race: evalSequence keeps matching the first stage while the 1 ms
-// max-span timer and concurrent resets clear the state. Before the fix the
-// race detector reports lastMatch (sequence.go read/write in evalSequence vs
-// clear()) and fails the test.
+// Under -race: the event goroutine keeps matching the first stage while the
+// 1 ms max-span timer (time.AfterFunc, its own goroutine) resets the state
+// through clear(). This is the production interleaving: clearLocked after a
+// match runs on the event goroutine itself (engine.go), so the test does not
+// call it concurrently. Before the fix the race detector reports lastMatch
+// (evalSequence read/write vs clear()) and fails the test.
 func TestSequenceLastMatchNoRaceWithDeadline(t *testing.T) {
 	ss := newLastMatchSequence(t, "1ms")
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	// Pending writers get the lock right after a reader's RUnlock, i.e.
-	// inside the window where evalSequence touches lastMatch unlocked.
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					ss.clearLocked()
-				}
-			}
-		}()
-	}
 	ts := time.Now()
 	deadline := time.Now().Add(1500 * time.Millisecond)
-	for time.Now().Before(deadline) {
+	for n := 0; time.Now().Before(deadline); n++ {
 		ts = ts.Add(time.Microsecond)
 		evalLastMatch(ss, lastMatchEvent(event.CreateProcess, ts))
+		if n%64 == 0 {
+			// let the deadline timer win now and then
+			time.Sleep(200 * time.Microsecond)
+		}
 	}
-	close(stop)
-	wg.Wait()
 }
