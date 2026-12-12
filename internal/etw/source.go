@@ -118,6 +118,13 @@ func NewEventSource(
 
 // Open configures and starts traces and event consumers.
 func (e *EventSource) Open(config *config.Config) error {
+	e.mu.Lock()
+	closed := e.isClosed
+	e.mu.Unlock()
+	if closed {
+		return errors.New("event source is closed")
+	}
+
 	// set up drop masks if the rule engine
 	// is enabled. For any event not present
 	// in the rule set, the drop mask instructs
@@ -202,7 +209,12 @@ func (e *EventSource) Open(config *config.Config) error {
 	// add the core NT Kernel Logger trace
 	e.addTrace(NewKernelTrace(config))
 
-	for _, t := range e.traces {
+	e.mu.Lock()
+	traces := append([]Trace(nil), e.traces...)
+	listeners := append([]event.Listener(nil), e.listeners...)
+	e.mu.Unlock()
+
+	for _, t := range traces {
 		err := t.Start()
 		switch err {
 		case errs.ErrTraceAlreadyRunning:
@@ -247,7 +259,7 @@ func (e *EventSource) Open(config *config.Config) error {
 		consumer.SetFilter(e.filter)
 
 		// Attach event listeners
-		for _, lis := range e.listeners {
+		for _, lis := range listeners {
 			consumer.q.RegisterListener(lis)
 		}
 		e.mu.Lock()
@@ -325,6 +337,12 @@ func (e *EventSource) Close() error {
 	}
 
 	close(e.stop)
+
+	if e.processors != nil {
+		if err := e.processors.Close(); err != nil {
+			log.Warnf("could not close event processors: %v", err)
+		}
+	}
 
 	return e.sequencer.Shutdown()
 }

@@ -72,7 +72,10 @@ func (c *Consumer) SetFilter(f filter.Filter) {
 
 func (c *Consumer) Close() error {
 	c.isClosing.Store(true)
-	return c.processors.Close()
+	// Shared by all consumers (one per trace): closing here would run Close once
+	// per consumer and double-close handles / block on the third registry
+	// processor. The event source closes the chain exactly once.
+	return nil
 }
 
 // approve hands the raw record to the approvers and returns the record and

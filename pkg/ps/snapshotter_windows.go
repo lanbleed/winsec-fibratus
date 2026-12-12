@@ -173,7 +173,11 @@ func (s *snapshotter) WriteFromCapture(e *event.Event) error {
 			return nil
 		}
 		if e.IsProcessRundown() {
+			// proc may already be published (kernel-logger rundown); readers hold
+			// proc.RLock, so the writer takes proc.Lock.
+			proc.Lock()
 			proc.Parent = s.procs[ppid]
+			proc.Unlock()
 		} else {
 			proc, err = s.newProcState(pid, ppid, e)
 			if err != nil {
@@ -208,7 +212,10 @@ func (s *snapshotter) Write(e *event.Event) error {
 		// only modify the state if there is no process derived from the NT kernel logger process events
 		s.procs[pid] = proc
 	} else if ps, ok := s.procs[pid]; ok && (e.IsCreateProcessInternal() || e.IsProcessRundownInternal()) && ps.IsCreatedFromSystemLogger {
-		// process state derived from the core kernel events exists - enrich it
+		// process state derived from the core kernel events exists - enrich it.
+		// The fields are read by filter accessors under ps.RLock, so the writer
+		// must hold the same lock (stw#91).
+		ps.Lock()
 		ps.TokenIntegrityLevel = proc.TokenIntegrityLevel
 		ps.TokenElevationType = proc.TokenElevationType
 		ps.IsTokenElevated = proc.IsTokenElevated
@@ -216,6 +223,7 @@ func (s *snapshotter) Write(e *event.Event) error {
 			// prefer full executable path
 			ps.Exe = proc.Exe
 		}
+		ps.Unlock()
 		s.procs[pid] = ps
 	} else if ps, ok := s.procs[pid]; ok && (e.IsCreateProcess() || e.IsProcessRundown()) && !ps.IsCreatedFromSystemLogger {
 		// enrich the existing process state with the newly arrived NT kernel logger process events
@@ -321,7 +329,9 @@ func (s *snapshotter) AddModule(e *event.Event) error {
 		// if the module is loaded for the process executable, and
 		// we don't have the full executable path, override with
 		// the one from the Module path
+		proc.Lock()
 		proc.Exe = module.Name
+		proc.Unlock()
 	}
 
 	proc.AddModule(module)
@@ -449,6 +459,9 @@ func (s *snapshotter) newProcState(pid, ppid uint32, e *event.Event) (*pstypes.P
 		e.Params.MustGetUint32(params.SessionID),
 	)
 
+	// newProcState builds an as-yet unpublished state; the writer lock matters
+	// for the published map entries (Write/WriteFromCapture/AddModule/
+	// removeProcess), which take proc.Lock before mutating shared fields.
 	proc.Parent = s.procs[ppid]
 	proc.StartTime, _ = e.Params.GetTime(params.StartTime)
 	proc.IsWOW64 = (e.Params.MustGetUint32(params.ProcessFlags) & event.PsWOW64) != 0
@@ -569,7 +582,9 @@ func (s *snapshotter) Remove(e *event.Event) error {
 	// reset parent if it died after spawning a process
 	for procID, proc := range s.procs {
 		if proc.Ppid == pid {
+			proc.Lock()
 			s.procs[procID].Parent = nil
+			proc.Unlock()
 		}
 	}
 	return nil

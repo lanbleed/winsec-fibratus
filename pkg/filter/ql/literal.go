@@ -360,10 +360,12 @@ func (e *SequenceExpr) walk() {
 				// The kernel reports process creation through the internal
 				// provider on modern Windows. A sequence expression keyed on
 				// `spawn_process`/CreateProcess must also accept the internal
-				// variant, exactly like the plain filter path does.
-				if typ == event.CreateProcess {
-					e.types = append(e.types, event.CreateProcessInternal)
-					e.eventBitmap.Set(event.CreateProcessInternal)
+				// variant, exactly like the plain filter path does. The Windows
+				// constant is isolated in proc_events_windows.go so the Linux
+				// build stays intact.
+				for _, variant := range createProcessVariants(typ) {
+					e.types = append(e.types, variant)
+					e.eventBitmap.Set(variant)
 				}
 			case fields.EvtCategory:
 				category, ok := event.ParseCategory(v)
