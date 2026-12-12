@@ -1,4 +1,4 @@
-//go:build linux
+//go:build windows
 
 package rules
 
@@ -17,8 +17,8 @@ import (
 // lanbleed/sec-tool#1331: sequenceState.lastMatch is read and written by
 // evalSequence outside the state locks, while the max-span deadline timer
 // (a time.AfterFunc goroutine) resets it through clear(). The tests use the
-// Linux event names so they run in the Linux race gate; the code under test
-// is platform-neutral.
+// Windows event types (the Linux test build of this package is stale) and
+// run as a cross-compiled -race test binary on a Windows host.
 
 func newLastMatchSequence(t *testing.T, maxSpan string) *sequenceState {
 	t.Helper()
@@ -26,19 +26,18 @@ func newLastMatchSequence(t *testing.T, maxSpan string) *sequenceState {
 	f := filter.New(`
 	sequence
 	maxspan `+maxSpan+`
-	|evt.name = 'execve'|
-	|evt.name = 'kill'|
-	`, &config.Config{Filters: &config.Filters{}})
+	|evt.name = 'CreateProcess'|
+	|evt.name = 'CreateFile'|
+	`, &config.Config{EventSource: config.EventSourceConfig{EnableFileIOEvents: true}, Filters: &config.Filters{}})
 	require.NoError(t, f.Compile())
-	return newSequenceState(f, c, ps.NewSnapshotter())
+	return newSequenceState(f, c, new(ps.SnapshotterMock))
 }
 
-func lastMatchEvent(typ event.Type, name string, ts time.Time) *event.Event {
+func lastMatchEvent(typ event.Type, ts time.Time) *event.Event {
 	return &event.Event{
 		Type:      typ,
-		Name:      name,
-		Category:  event.Process,
-		PID:       4242,
+		Tid:       2484,
+		PID:       859,
 		Timestamp: ts,
 		Metadata:  make(map[event.MetadataKey]any),
 	}
@@ -55,15 +54,15 @@ func evalLastMatch(ss *sequenceState, e *event.Event) bool {
 func TestSequenceLastMatchMonotonic(t *testing.T) {
 	ss := newLastMatchSequence(t, "1h")
 	t0 := time.Now()
-	require.False(t, evalLastMatch(ss, lastMatchEvent(event.Execve, "execve", t0)))
-	require.False(t, evalLastMatch(ss, lastMatchEvent(event.Kill, "kill", t0.Add(-time.Second))), "older event must not complete the sequence")
-	require.False(t, evalLastMatch(ss, lastMatchEvent(event.Kill, "kill", t0)), "equal timestamp must not complete the sequence")
-	require.True(t, evalLastMatch(ss, lastMatchEvent(event.Kill, "kill", t0.Add(time.Second))))
+	require.False(t, evalLastMatch(ss, lastMatchEvent(event.CreateProcess, t0)))
+	require.False(t, evalLastMatch(ss, lastMatchEvent(event.CreateFile, t0.Add(-time.Second))), "older event must not complete the sequence")
+	require.False(t, evalLastMatch(ss, lastMatchEvent(event.CreateFile, t0)), "equal timestamp must not complete the sequence")
+	require.True(t, evalLastMatch(ss, lastMatchEvent(event.CreateFile, t0.Add(time.Second))))
 	ss.clearLocked()
 	// after a reset there is no bound any more: a sequence older than the
 	// previous match completes again
-	require.False(t, evalLastMatch(ss, lastMatchEvent(event.Execve, "execve", t0.Add(-time.Hour))))
-	require.True(t, evalLastMatch(ss, lastMatchEvent(event.Kill, "kill", t0.Add(-time.Hour+time.Second))))
+	require.False(t, evalLastMatch(ss, lastMatchEvent(event.CreateProcess, t0.Add(-time.Hour))))
+	require.True(t, evalLastMatch(ss, lastMatchEvent(event.CreateFile, t0.Add(-time.Hour+time.Second))))
 }
 
 // Under -race: evalSequence keeps matching the first stage while the 1 ms
@@ -94,7 +93,7 @@ func TestSequenceLastMatchNoRaceWithDeadline(t *testing.T) {
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		ts = ts.Add(time.Microsecond)
-		evalLastMatch(ss, lastMatchEvent(event.Execve, "execve", ts))
+		evalLastMatch(ss, lastMatchEvent(event.CreateProcess, ts))
 	}
 	close(stop)
 	wg.Wait()
