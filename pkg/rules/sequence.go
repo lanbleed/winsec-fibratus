@@ -116,9 +116,12 @@ type sequenceState struct {
 	// smu guards the states map
 	smu sync.RWMutex
 
-	// lastMatch is the timestamp of the last matched event.
-	// The purpose is to enforce temporal monotonicity
-	lastMatch time.Time
+	// lastMatch is the timestamp (UnixNano, 0 = none) of the last
+	// matched event. The purpose is to enforce temporal monotonicity.
+	// It is atomic because evalSequence reads and writes it outside the
+	// state locks while the max-span deadline timer (its own goroutine)
+	// resets it through clear() (lanbleed/sec-tool#1331).
+	lastMatch atomic.Int64
 
 	psnap ps.Snapshotter
 }
@@ -374,7 +377,17 @@ func (s *sequenceState) clear() {
 	s.spanDeadlines = make(map[fsm.State]*time.Timer)
 	s.isPartialsBreached.Store(false)
 	partialsPerSequence.Delete(s.name)
-	s.lastMatch = time.Time{}
+	s.lastMatch.Store(0)
+}
+
+// storeLastMatch records ts as the last matched timestamp; a zero time
+// leaves no bound, like the former zero time.Time did.
+func (s *sequenceState) storeLastMatch(ts time.Time) {
+	if ts.IsZero() {
+		s.lastMatch.Store(0)
+		return
+	}
+	s.lastMatch.Store(ts.UnixNano())
 }
 
 func (s *sequenceState) clearLocked() {
@@ -469,7 +482,7 @@ func (s *sequenceState) evalSequence(e *event.Event, v *filter.ValuerCache) bool
 		}
 
 		// enforce temporal monotonicity check for ordered sequences
-		if !s.seq.IsUnordered && !s.lastMatch.IsZero() && !e.Timestamp.After(s.lastMatch) {
+		if last := s.lastMatch.Load(); !s.seq.IsUnordered && last != 0 && (e.Timestamp.IsZero() || e.Timestamp.UnixNano() <= last) {
 			// this event is older than or equal to the previous matched slot
 			continue
 		}
@@ -482,7 +495,7 @@ func (s *sequenceState) evalSequence(e *event.Event, v *filter.ValuerCache) bool
 			log.Warnf("match transition failure: %v", err)
 		}
 		if !s.seq.IsUnordered {
-			s.lastMatch = e.Timestamp
+			s.storeLastMatch(e.Timestamp)
 		}
 		// now try to match all pending out-of-order
 		// events from downstream sequence slots if
