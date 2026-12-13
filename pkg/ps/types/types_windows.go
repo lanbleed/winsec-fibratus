@@ -660,10 +660,13 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 		}
 
 		ps.Lock()
-		if ps.findModuleByVa(addr) == nil {
-			ps.Modules = append(ps.Modules, *mod)
+		defer ps.Unlock()
+		// another goroutine may have added a covering module meanwhile:
+		// return that one instead of appending a duplicate
+		if existing := ps.findModuleByVa(addr); existing != nil {
+			return existing
 		}
-		ps.Unlock()
+		ps.Modules = append(ps.Modules, *mod)
 
 		return mod
 	}

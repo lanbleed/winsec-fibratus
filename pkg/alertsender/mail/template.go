@@ -173,8 +173,8 @@ var htmlTemplate = `
                                         <p style="margin-top: 0px; font-size: 13px; color: #626567; line-height: 1.1em;">Parent</p>
                                       </td>
                                       <td style="padding: 5px 5px;">
-                                      {{- if .PS.GetParent -}}
-                                        <p style="margin-top: 0px; font-size: 13px; color: #74787E; line-height: 1.3em; font-weight: bold; display: inline-block; padding: 3px 5px; white-space: pre-wrap;">{{ .PS.GetParent.Name }} ({{ .PS.GetParent.PID }})</p>
+                                      {{- with .PS.GetParent -}}
+                                        <p style="margin-top: 0px; font-size: 13px; color: #74787E; line-height: 1.3em; font-weight: bold; display: inline-block; padding: 3px 5px; white-space: pre-wrap;">{{ .Name }} ({{ .PID }})</p>
                                       {{- else -}}
                                         <p style="margin-top: 0px; font-size: 13px; color: #74787E; line-height: 1.3em; font-weight: bold; display: inline-block; padding: 3px 5px; white-space: pre-wrap;">N/A {{ .PS.Ppid }}</p>
                                       {{- end -}}

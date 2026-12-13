@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strconv"
 
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/colorizer"
 )
 
@@ -73,6 +74,16 @@ func (f *Formatter) Format(evt *Event) []byte {
 }
 
 // colourTag maps a bare tag name to its coloured string representation.
+// parentOf reads the parent process once. The snapshotter clears Parent
+// when the parent terminates (Remove), so checking GetParent() and then
+// calling it again could dereference nil in between.
+func parentOf(e *Event) *pstypes.PS {
+	if e.PS == nil {
+		return nil
+	}
+	return e.PS.GetParent()
+}
+
 func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 	switch tag {
 	case seq:
@@ -107,11 +118,11 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		}
 		return colorizer.Span(colorizer.White, ps.GetExe())
 	case pexe:
-		ps := e.PS
-		if ps == nil || ps.GetParent() == nil {
+		parent := parentOf(e)
+		if parent == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.White, ps.GetParent().GetExe())
+		return colorizer.Span(colorizer.White, parent.GetExe())
 	case cmd:
 		ps := e.PS
 		if ps == nil {
@@ -119,11 +130,11 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		}
 		return colorizer.Span(colorizer.White, ps.Cmdline)
 	case pcmd:
-		ps := e.PS
-		if ps == nil || ps.GetParent() == nil {
+		parent := parentOf(e)
+		if parent == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.White, ps.GetParent().Cmdline)
+		return colorizer.Span(colorizer.White, parent.Cmdline)
 	case cwd:
 		ps := e.PS
 		if ps == nil {
@@ -131,11 +142,11 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		}
 		return colorizer.Span(colorizer.White, ps.Cwd)
 	case pproc:
-		ps := e.PS
-		if ps == nil || ps.GetParent() == nil {
+		parent := parentOf(e)
+		if parent == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.Green, ps.GetParent().Name)
+		return colorizer.Span(colorizer.Green, parent.Name)
 	case sid:
 		if e.PS == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
