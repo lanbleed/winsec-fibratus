@@ -29,6 +29,7 @@ import (
 var table = [MaxEvent]Info{
 	Execve:         {Name: "execve", Category: Process, Source: RawSyscallTracepoint, Description: "Executes a program"},
 	Exit:           {Name: "exit", Category: Process, Source: RawSyscallTracepoint, Description: "Exit all threads in a process"},
+	Clone:          {Name: "clone", Category: Process, Source: RawSyscallTracepoint, Description: "Creates a new process or thread"},
 	Openat:         {Name: "openat", Category: File, Source: RawSyscallTracepoint, Description: "Opens or creates a file"},
 	Unlink:         {Name: "unlink", Category: File, Source: RawSyscallTracepoint, Description: "Removes a directory entry"},
 	Rename:         {Name: "rename", Category: File, Source: RawSyscallTracepoint, Description: "Renames a file or directory"},
@@ -44,7 +45,9 @@ var table = [MaxEvent]Info{
 
 // GetTypesInfo returns event types metadata.
 func GetTypesInfo() []Info {
-	t := table[:]
+	// Work on a copy: DeleteFunc/SortFunc on table[:] would reorder and zero
+	// the global table that Type.String/ParseType index into.
+	t := slices.Clone(table[:])
 	t = slices.DeleteFunc(t, func(info Info) bool {
 		return info.Name == ""
 	})
