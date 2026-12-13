@@ -22,6 +22,7 @@ package ebpf
 
 import (
 	"expvar"
+	"maps"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -166,9 +167,18 @@ func buildPS(evt *event.Event, psnap ps.Snapshotter) *pstypes.PS {
 		GID:           evt.GetParamAsUint32(params.GID),
 		Threads:       make(map[uint32]pstypes.Thread),
 	}
-	if ok && existing != nil && existing.StartBootTime == ps.StartBootTime && existing.Threads != nil {
-		ps.Threads = existing.Threads
-		ps.Parent = existing.Parent
+	if ok && existing != nil && existing.StartBootTime == ps.StartBootTime {
+		// Take over the thread state as a COPY (sec-tool#1339): sharing the
+		// map would leave two PS instances, each with its own mutex, writing
+		// one map — evt.PS of in-flight events keeps the old instance alive
+		// while the snapshotter publishes the new one. Read under the old
+		// instance's lock, its AddThread/RemoveThread write under it.
+		existing.RLock()
+		if existing.Threads != nil {
+			ps.Threads = maps.Clone(existing.Threads)
+			ps.Parent = existing.Parent
+		}
+		existing.RUnlock()
 	}
 	if ok, parent := psnap.Find(ps.Ppid); ok {
 		ps.Parent = parent
