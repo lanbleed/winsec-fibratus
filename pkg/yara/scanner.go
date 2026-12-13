@@ -220,7 +220,7 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 		}
 
 		filename := e.GetParamAsString(params.FilePath)
-		if s.config.ShouldSkipFile(filename) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.Exe)) {
+		if s.config.ShouldSkipFile(filename) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.GetExe())) {
 			return false, nil
 		}
 
@@ -306,7 +306,7 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 		if s.config.SkipRegistry {
 			return false, nil
 		}
-		if e.PS != nil && s.config.ShouldSkipProcess(e.PS.Exe) {
+		if e.PS != nil && s.config.ShouldSkipProcess(e.PS.GetExe()) {
 			return false, nil
 		}
 		// scan registry binary values
@@ -350,7 +350,7 @@ func (s scanner) scan(target any) (yara.MatchRules, error) {
 	case uint32: // pid
 		// skip the scan for this process?
 		ok, proc := s.psnap.Find(n)
-		if ok && s.config.ShouldSkipProcess(proc.Exe) {
+		if ok && proc != nil && s.config.ShouldSkipProcess(proc.GetExe()) {
 			return matches, nil
 		}
 		err = sn.SetCallback(&matches).ScanProc(int(n))

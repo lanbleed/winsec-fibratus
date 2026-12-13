@@ -23,6 +23,7 @@ package pe
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/sys"
@@ -106,6 +107,11 @@ type PE struct {
 	// Exports contains exported function names indexed by RVA
 	Exports map[uint32]string `json:"exports"`
 
+	// mu guards the fields the filter accessor fills in lazily after the
+	// PE is shared through PS.PE: isSigned, isTrusted, Cert (signature
+	// verification) and IsModified. Use the methods, not the fields.
+	mu sync.RWMutex
+
 	// isSigned determines if the PE contains a digital signature.
 	isSigned *bool
 	// isTrusted determines if the PE certificate chain is trusted.
@@ -116,8 +122,40 @@ type PE struct {
 	sectionHeaders []peparser.ImageSectionHeader
 }
 
-func (pe *PE) IsSigned() bool  { return pe.isSigned != nil && *pe.isSigned }
-func (pe *PE) IsTrusted() bool { return pe.isTrusted != nil && *pe.isTrusted }
+// IsSigned reports whether the PE carries a digital signature.
+func (pe *PE) IsSigned() bool {
+	pe.mu.RLock()
+	defer pe.mu.RUnlock()
+	return pe.isSigned != nil && *pe.isSigned
+}
+
+// IsTrusted reports whether the PE certificate chain is trusted.
+func (pe *PE) IsTrusted() bool {
+	pe.mu.RLock()
+	defer pe.mu.RUnlock()
+	return pe.isTrusted != nil && *pe.isTrusted
+}
+
+// Certificate returns the signing certificate, if verified and present.
+func (pe *PE) Certificate() *sys.Cert {
+	pe.mu.RLock()
+	defer pe.mu.RUnlock()
+	return pe.Cert
+}
+
+// Modified reports whether the on-disk PE differs from its in-memory image.
+func (pe *PE) Modified() bool {
+	pe.mu.RLock()
+	defer pe.mu.RUnlock()
+	return pe.IsModified
+}
+
+// SetModified records the result of the header comparison.
+func (pe *PE) SetModified(modified bool) {
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
+	pe.IsModified = modified
+}
 
 // String returns the string representation of the PE metadata.
 func (pe *PE) String() string {
@@ -148,11 +186,18 @@ func (pe *PE) String() string {
 type SignatureCallback func() (bool, bool, *sys.Cert)
 
 // IsSignatureVerified indicates if the PE signature was verified.
-func (pe *PE) IsSignatureVerified() bool { return pe.isSigned != nil && pe.isTrusted != nil }
+func (pe *PE) IsSignatureVerified() bool {
+	pe.mu.RLock()
+	defer pe.mu.RUnlock()
+	return pe.isSigned != nil && pe.isTrusted != nil
+}
 
 // VerifySignature invokes the provided closure to verify he PE signature.
 func (pe *PE) VerifySignature(cb SignatureCallback) {
+	// the callback may block on the signature store: run it unlocked
 	exists, signed, cert := cb()
+	pe.mu.Lock()
+	defer pe.mu.Unlock()
 	pe.isSigned, pe.isTrusted, pe.Cert = &exists, &signed, cert
 }
 

@@ -161,9 +161,74 @@ func querySequenceNumber(pid uint32) uint64 {
 	return binary.BigEndian.Uint64(seq.Seq[:])
 }
 
+// GetTokenIntegrityLevel returns the token integrity level under the read
+// lock (the snapshotter enriches it under ps.Lock).
+func (ps *PS) GetTokenIntegrityLevel() string {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.TokenIntegrityLevel
+}
+
+// GetTokenElevation returns the token elevation type and the elevated flag
+// under the read lock (the snapshotter enriches both under ps.Lock).
+func (ps *PS) GetTokenElevation() (string, bool) {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.TokenElevationType, ps.IsTokenElevated
+}
+
+// GetModules returns a copy of the loaded modules taken under the read lock.
+// The live slice is appended to and compacted in place by AddModule and
+// RemoveModule, so it must not escape to filters or serializers.
+func (ps *PS) GetModules() []Module {
+	ps.RLock()
+	defer ps.RUnlock()
+	if ps.Modules == nil {
+		return nil
+	}
+	mods := make([]Module, len(ps.Modules))
+	copy(mods, ps.Modules)
+	return mods
+}
+
+// GetThreads returns a copy of the thread map taken under the read lock
+// (AddThread/RemoveThread write it under ps.Lock).
+func (ps *PS) GetThreads() map[uint32]Thread {
+	ps.RLock()
+	defer ps.RUnlock()
+	if ps.Threads == nil {
+		return nil
+	}
+	threads := make(map[uint32]Thread, len(ps.Threads))
+	for tid, t := range ps.Threads {
+		threads[tid] = t
+	}
+	return threads
+}
+
+// GetPE returns the PE metadata under the read lock.
+func (ps *PS) GetPE() *pe.PE {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.PE
+}
+
+// SetPEIfNil stores p as the PE metadata unless another goroutine already
+// stored one, and returns the stored value. Lazy PE parsing in the filter
+// accessor can run on several goroutines for the same process.
+func (ps *PS) SetPEIfNil(p *pe.PE) *pe.PE {
+	ps.Lock()
+	defer ps.Unlock()
+	if ps.PE == nil {
+		ps.PE = p
+	}
+	return ps.PE
+}
+
 // String returns a string representation of the process' state.
 func (ps *PS) String() string {
-	parent := ps.Parent
+	parent := ps.GetParent()
+	exe, til := ps.GetExe(), ps.GetTokenIntegrityLevel()
 	if parent != nil {
 		return fmt.Sprintf(`
 		Pid:  %d
@@ -188,10 +253,10 @@ func (ps *PS) String() string {
 			parent.Name,
 			ps.Cmdline,
 			parent.Cmdline,
-			ps.Exe,
+			exe,
 			ps.Cwd,
 			ps.SID,
-			ps.TokenIntegrityLevel,
+			til,
 			ps.Username,
 			ps.Domain,
 			ps.Args,
@@ -218,10 +283,10 @@ func (ps *PS) String() string {
 		ps.Ppid,
 		ps.Name,
 		ps.Cmdline,
-		ps.Exe,
+		exe,
 		ps.Cwd,
 		ps.SID,
-		ps.TokenIntegrityLevel,
+		til,
 		ps.Username,
 		ps.Domain,
 		ps.Args,
@@ -233,7 +298,8 @@ func (ps *PS) String() string {
 // StringShort returns a string representation of the process' state
 // by removing some verbose attributes such as the env variables block.
 func (ps *PS) StringShort() string {
-	parent := ps.Parent
+	parent := ps.GetParent()
+	exe, til := ps.GetExe(), ps.GetTokenIntegrityLevel()
 	if parent != nil {
 		return fmt.Sprintf(`
 		Pid:  %d
@@ -257,7 +323,7 @@ func (ps *PS) StringShort() string {
 			parent.Name,
 			ps.Cmdline,
 			parent.Cmdline,
-			ps.Exe,
+			exe,
 			ps.Cwd,
 			ps.SID,
 			ps.Username,
@@ -286,10 +352,10 @@ func (ps *PS) StringShort() string {
 		ps.Ppid,
 		ps.Name,
 		ps.Cmdline,
-		ps.Exe,
+		exe,
 		ps.Cwd,
 		ps.SID,
-		ps.TokenIntegrityLevel,
+		til,
 		ps.Username,
 		ps.Domain,
 		ps.Args,
@@ -321,7 +387,7 @@ func (ps *PS) IsAppinfoSvc() bool {
 
 // IsSvchost returns true if this is the Service Host process.
 func (ps *PS) IsSvchost() bool {
-	return wildcard.Match(`?:\windows\system32\svchost.exe`, ps.Exe, false)
+	return wildcard.Match(`?:\windows\system32\svchost.exe`, ps.GetExe(), false)
 }
 
 // Thread stores metadata about a thread that's executing in process's address space.
@@ -499,14 +565,13 @@ func (ps *PS) RemoveHandle(handle windows.Handle) {
 
 // AddModule adds a new module to this process state.
 func (ps *PS) AddModule(mod Module) {
-	ps.RLock()
-	m := ps.FindModuleByAddr(mod.BaseAddress)
-	ps.RUnlock()
-	if m != nil {
-		return
-	}
+	// check and append in one critical section: two concurrent adds of
+	// the same base address must not both pass the check.
 	ps.Lock()
 	defer ps.Unlock()
+	if ps.indexModuleByAddr(mod.BaseAddress) >= 0 {
+		return
+	}
 	ps.Modules = append(ps.Modules, mod)
 }
 
@@ -522,26 +587,40 @@ func (ps *PS) RemoveModule(addr va.Address) {
 	}
 }
 
-// FindModule finds the module by name.
+// FindModule finds the module by name. It returns a copy: the live slice
+// is compacted in place by RemoveModule.
 func (ps *PS) FindModule(path string) *Module {
 	ps.RLock()
 	defer ps.RUnlock()
 	for i := range ps.Modules {
 		if filepath.Base(ps.Modules[i].Name) == filepath.Base(path) {
-			return &ps.Modules[i]
+			mod := ps.Modules[i]
+			return &mod
 		}
 	}
 	return nil
 }
 
-// FindModuleByAddr finds the module by its base address.
+// FindModuleByAddr finds the module by its base address and returns a copy.
 func (ps *PS) FindModuleByAddr(addr va.Address) *Module {
-	for i := range ps.Modules {
-		if ps.Modules[i].BaseAddress == addr {
-			return &ps.Modules[i]
-		}
+	ps.RLock()
+	defer ps.RUnlock()
+	if i := ps.indexModuleByAddr(addr); i >= 0 {
+		mod := ps.Modules[i]
+		return &mod
 	}
 	return nil
+}
+
+// indexModuleByAddr returns the index of the module at addr or -1.
+// The caller holds the process lock.
+func (ps *PS) indexModuleByAddr(addr va.Address) int {
+	for i := range ps.Modules {
+		if ps.Modules[i].BaseAddress == addr {
+			return i
+		}
+	}
+	return -1
 }
 
 var queryLiveModules = func(pid uint32) []sys.ProcessModule {
@@ -581,8 +660,13 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 		}
 
 		ps.Lock()
+		defer ps.Unlock()
+		// another goroutine may have added a covering module meanwhile:
+		// return that one instead of appending a duplicate
+		if existing := ps.findModuleByVa(addr); existing != nil {
+			return existing
+		}
 		ps.Modules = append(ps.Modules, *mod)
-		ps.Unlock()
 
 		return mod
 	}
@@ -590,12 +674,14 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 	return nil
 }
 
+// findModuleByVa returns a copy of the module whose range contains addr.
+// The caller holds the process lock.
 func (ps *PS) findModuleByVa(addr va.Address) *Module {
 	for i := range ps.Modules {
 		end := ps.Modules[i].BaseAddress.Inc(ps.Modules[i].Size)
 		if addr >= ps.Modules[i].BaseAddress && addr < end {
-			mod := &ps.Modules[i]
-			return mod
+			mod := ps.Modules[i]
+			return &mod
 		}
 	}
 	return nil

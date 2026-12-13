@@ -19,6 +19,8 @@
 package etw
 
 import (
+	"sync/atomic"
+
 	"github.com/rabbitstack/fibratus/internal/etw/approvers"
 	"github.com/rabbitstack/fibratus/internal/etw/processors"
 	"github.com/rabbitstack/fibratus/pkg/config"
@@ -42,7 +44,7 @@ type Consumer struct {
 	psnap      ps.Snapshotter
 	config     *config.Config
 	filter     filter.Filter
-	isClosing  bool
+	isClosing  atomic.Bool
 }
 
 // NewConsumer builds a new event consumer.
@@ -69,8 +71,11 @@ func (c *Consumer) SetFilter(f filter.Filter) {
 }
 
 func (c *Consumer) Close() error {
-	c.isClosing = true
-	return c.processors.Close()
+	c.isClosing.Store(true)
+	// Shared by all consumers (one per trace): closing here would run Close once
+	// per consumer and double-close handles / block on the third registry
+	// processor. The event source closes the chain exactly once.
+	return nil
 }
 
 // approve hands the raw record to the approvers and returns the record and
@@ -97,7 +102,7 @@ func (c *Consumer) approve(r *etw.EventRecord, etype event.Type) (*etw.EventReco
 }
 
 func (c *Consumer) ProcessEvent(r *etw.EventRecord) error {
-	if c.isClosing {
+	if c.isClosing.Load() {
 		return nil
 	}
 

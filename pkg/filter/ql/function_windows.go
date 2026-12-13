@@ -72,11 +72,13 @@ func addPlatformProcessValues(segments []*BoundSegmentLiteral, proc *pstypes.PS,
 		case fields.DomainSegment:
 			valuer[seg.Value] = proc.Domain
 		case fields.TokenIntegrityLevelSegment:
-			valuer[seg.Value] = proc.TokenIntegrityLevel
+			valuer[seg.Value] = proc.GetTokenIntegrityLevel()
 		case fields.TokenIsElevatedSegment:
-			valuer[seg.Value] = proc.IsTokenElevated
+			_, elevated := proc.GetTokenElevation()
+			valuer[seg.Value] = elevated
 		case fields.TokenElevationTypeSegment:
-			valuer[seg.Value] = proc.TokenElevationType
+			elevationType, _ := proc.GetTokenElevation()
+			valuer[seg.Value] = elevationType
 		}
 	}
 }

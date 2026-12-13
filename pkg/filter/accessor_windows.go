@@ -66,7 +66,9 @@ func getParentPs(e *event.Event) *pstypes.PS {
 	if e.PS == nil {
 		return nil
 	}
-	return e.PS.Parent
+	// The snapshotter writes Parent under PS.Lock; the accessor read raced with
+	// it (stw#91).
+	return e.PS.GetParent()
 }
 
 func (e *evtAccessor) Get(f Field, evt *event.Event) (params.Value, error) {
@@ -125,7 +127,7 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.Exe, nil
+		return ps.GetExe(), nil
 	case fields.PsArgs:
 		ps := e.PS
 		if ps == nil {
@@ -200,8 +202,9 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		mods := make([]string, 0, len(ps.Modules))
-		for _, m := range ps.Modules {
+		modules := ps.GetModules()
+		mods := make([]string, 0, len(modules))
+		for _, m := range modules {
 			mods = append(mods, m.Name)
 		}
 		return mods, nil
@@ -263,7 +266,7 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if parent == nil {
 			return nil, ErrPsNil
 		}
-		return parent.Exe, nil
+		return parent.GetExe(), nil
 	case fields.PsParentArgs:
 		parent := getParentPs(e)
 		if parent == nil {
@@ -356,37 +359,41 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.TokenIntegrityLevel, nil
+		return ps.GetTokenIntegrityLevel(), nil
 	case fields.PsTokenElevationType:
 		ps := e.PS
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.TokenElevationType, nil
+		elevationType, _ := ps.GetTokenElevation()
+		return elevationType, nil
 	case fields.PsTokenIsElevated:
 		ps := e.PS
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.IsTokenElevated, nil
+		_, elevated := ps.GetTokenElevation()
+		return elevated, nil
 	case fields.PsParentTokenIntegrityLevel:
 		ps := getParentPs(e)
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.TokenIntegrityLevel, nil
+		return ps.GetTokenIntegrityLevel(), nil
 	case fields.PsParentTokenElevationType:
 		ps := getParentPs(e)
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.TokenElevationType, nil
+		elevationType, _ := ps.GetTokenElevation()
+		return elevationType, nil
 	case fields.PsParentTokenIsElevated:
 		ps := getParentPs(e)
 		if ps == nil {
 			return nil, ErrPsNil
 		}
-		return ps.IsTokenElevated, nil
+		_, elevated := ps.GetTokenElevation()
+		return elevated, nil
 	case fields.PsAncestors:
 		if e.PS != nil {
 			ancestors := make([]*pstypes.PS, 0)
@@ -402,12 +409,12 @@ func (ps *psAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		return nil, ErrPsNil
 	case fields.PsModules:
 		if e.PS != nil {
-			return e.PS.Modules, nil
+			return e.PS.GetModules(), nil
 		}
 		return nil, ErrPsNil
 	case fields.PsThreads:
 		if e.PS != nil {
-			return e.PS.Threads, nil
+			return e.PS.GetThreads(), nil
 		}
 		return nil, ErrPsNil
 	case fields.PsMmaps:
@@ -1059,21 +1066,24 @@ func (pa *peAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 	}
 
 	var p *pe.PE
-	if e.PS != nil && e.PS.PE != nil {
-		p = e.PS.PE
+	var exe string
+	if e.PS != nil {
+		// PE and Exe are written by other goroutines (lazy parse below,
+		// snapshotter enrichment): read both under the process lock.
+		p = e.PS.GetPE()
+		exe = e.PS.GetExe()
 	}
 
 	// PE enrichment is likely disabled. Load PE data lazily
 	// by only requesting parsing of the PE directories that
 	// are relevant to the fields present in the expression.
-	if e.PS != nil && e.PS.Exe != "" && p == nil {
+	if e.PS != nil && exe != "" && p == nil {
 		var err error
-		exe := e.PS.Exe
 		p, err = pe.ParseFile(exe, pa.parserOpts()...)
 		if err != nil {
 			return nil, err
 		}
-		e.PS.PE = p
+		p = e.PS.SetPEIfNil(p)
 	}
 
 	// here we determine if the PE was tampered. This check
@@ -1101,7 +1111,7 @@ func (pa *peAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 		}
 		isModified := file.IsHeaderModified(mem)
 		if p != nil {
-			p.IsModified = isModified
+			p.SetModified(isModified)
 		}
 		return isModified, nil
 	}
@@ -1142,32 +1152,37 @@ func (pa *peAccessor) Get(f Field, e *event.Event) (params.Value, error) {
 	case fields.PeIsTrusted, fields.PsSignatureTrusted:
 		return p.IsTrusted(), nil
 	case fields.PeIsModified:
-		return p.IsModified, nil
+		return p.Modified(), nil
 	case fields.PeCertIssuer, fields.PsSignatureIssuer:
-		if p.Cert == nil {
+		cert := p.Certificate()
+		if cert == nil {
 			return nil, ErrPeNilCertificate
 		}
-		return p.Cert.Issuer, nil
+		return cert.Issuer, nil
 	case fields.PeCertSubject, fields.PsSignatureSubject:
-		if p.Cert == nil {
+		cert := p.Certificate()
+		if cert == nil {
 			return nil, ErrPeNilCertificate
 		}
-		return p.Cert.Subject, nil
+		return cert.Subject, nil
 	case fields.PeCertSerial, fields.PsSignatureSerial:
-		if p.Cert == nil {
+		cert := p.Certificate()
+		if cert == nil {
 			return nil, ErrPeNilCertificate
 		}
-		return p.Cert.SerialNumber, nil
+		return cert.SerialNumber, nil
 	case fields.PeCertAfter, fields.PsSignatureAfter:
-		if p.Cert == nil {
+		cert := p.Certificate()
+		if cert == nil {
 			return nil, ErrPeNilCertificate
 		}
-		return p.Cert.NotAfter, nil
+		return cert.NotAfter, nil
 	case fields.PeCertBefore, fields.PsSignatureBefore:
-		if p.Cert == nil {
+		cert := p.Certificate()
+		if cert == nil {
 			return nil, ErrPeNilCertificate
 		}
-		return p.Cert.NotBefore, nil
+		return cert.NotBefore, nil
 	case fields.PeIsDLL:
 		return e.Params.GetBool(params.FileIsDLL)
 	case fields.PeIsDriver:

@@ -28,11 +28,30 @@ func Walk(v Visitor, ps *PS) {
 	if ps == nil {
 		return
 	}
-	if ps.Parent == nil {
+	parent := ps.GetParent()
+	if parent == nil {
 		return
 	}
-	v(ps.Parent)
-	if ps.Parent != nil {
-		Walk(v, ps.Parent)
-	}
+	v(parent)
+	Walk(v, parent)
+}
+
+// Locked single-field reads. The snapshotter rewrites Parent and Exe of a
+// process that is already published (enrichment, image load) under the
+// process lock, so readers on other goroutines take the read lock. Each helper
+// holds it for one read only; never call them while holding the lock of the
+// same process (sync.RWMutex is not reentrant).
+
+// GetParent returns the parent process under the read lock.
+func (ps *PS) GetParent() *PS {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.Parent
+}
+
+// GetExe returns the executable path under the read lock.
+func (ps *PS) GetExe() string {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.Exe
 }

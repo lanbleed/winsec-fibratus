@@ -22,6 +22,7 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -87,6 +88,7 @@ type EventSource struct {
 	filter    filter.Filter
 	listeners []event.Listener
 
+	mu       sync.Mutex
 	isClosed bool
 }
 
@@ -114,8 +116,18 @@ func NewEventSource(
 	return evs
 }
 
+// errSourceClosed is returned by Open when the source is (or gets) closed.
+var errSourceClosed = errors.New("event source is closed")
+
 // Open configures and starts traces and event consumers.
 func (e *EventSource) Open(config *config.Config) error {
+	e.mu.Lock()
+	closed := e.isClosed
+	e.mu.Unlock()
+	if closed {
+		return errSourceClosed
+	}
+
 	// set up drop masks if the rule engine
 	// is enabled. For any event not present
 	// in the rule set, the drop mask instructs
@@ -200,7 +212,12 @@ func (e *EventSource) Open(config *config.Config) error {
 	// add the core NT Kernel Logger trace
 	e.addTrace(NewKernelTrace(config))
 
-	for _, t := range e.traces {
+	e.mu.Lock()
+	traces := append([]Trace(nil), e.traces...)
+	listeners := append([]event.Listener(nil), e.listeners...)
+	e.mu.Unlock()
+
+	for _, t := range traces {
 		err := t.Start()
 		switch err {
 		case errs.ErrTraceAlreadyRunning:
@@ -245,10 +262,24 @@ func (e *EventSource) Open(config *config.Config) error {
 		consumer.SetFilter(e.filter)
 
 		// Attach event listeners
-		for _, lis := range e.listeners {
+		for _, lis := range listeners {
 			consumer.q.RegisterListener(lis)
 		}
+		// Close may run concurrently and only sees what is registered
+		// when it takes the lock. Checking isClosed in the same critical
+		// section as the append (after t.Start) closes the window: either
+		// Close snapshots this consumer and stops the started trace, or
+		// Open sees the closed flag here and backs out itself.
+		e.mu.Lock()
+		if e.isClosed {
+			e.mu.Unlock()
+			if err := t.Stop(); err != nil {
+				log.Warnf("couldn't stop %s trace after concurrent close: %v", t.Name(), err)
+			}
+			return errSourceClosed
+		}
 		e.consumers = append(e.consumers, consumer)
+		e.mu.Unlock()
 
 		// Open the trace and assign a consumer
 		err = t.Open(consumer, e.errs)
@@ -287,17 +318,23 @@ func (e *EventSource) Open(config *config.Config) error {
 // signal the event callback to stop consuming more events.
 // Finally, the trace is stopped along with all event consumers.
 func (e *EventSource) Close() error {
+	e.mu.Lock()
 	if e.isClosed {
+		e.mu.Unlock()
 		return nil
 	}
+	e.isClosed = true
+	consumers := append([]*Consumer(nil), e.consumers...)
+	traces := append([]Trace(nil), e.traces...)
+	e.mu.Unlock()
 
-	for _, consumer := range e.consumers {
+	for _, consumer := range consumers {
 		if err := consumer.Close(); err != nil {
 			log.Warnf("couldn't close consumer: %v", err)
 		}
 	}
 
-	for _, trace := range e.traces {
+	for _, trace := range traces {
 		if !trace.IsStarted() {
 			continue
 		}
@@ -316,7 +353,11 @@ func (e *EventSource) Close() error {
 
 	close(e.stop)
 
-	e.isClosed = true
+	if e.processors != nil {
+		if err := e.processors.Close(); err != nil {
+			log.Warnf("could not close event processors: %v", err)
+		}
+	}
 
 	return e.sequencer.Shutdown()
 }
@@ -341,9 +382,13 @@ func (e *EventSource) SetFilter(f filter.Filter) {
 // RegisterEventListener registers a new event listener for each consumer queue.
 // The event is pushed to the output queue if at least one of the listeners allows.
 func (e *EventSource) RegisterEventListener(lis event.Listener) {
+	e.mu.Lock()
 	e.listeners = append(e.listeners, lis)
+	e.mu.Unlock()
 }
 
 func (e *EventSource) addTrace(trace Trace) {
+	e.mu.Lock()
 	e.traces = append(e.traces, trace)
+	e.mu.Unlock()
 }

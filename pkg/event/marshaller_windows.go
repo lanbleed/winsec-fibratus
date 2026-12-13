@@ -516,7 +516,7 @@ func (e *Event) MarshalJSON() []byte {
 		js.writeObjectField("ppid").writeUint32(ps.Ppid).writeMore()
 		js.writeObjectField("name").writeString(ps.Name).writeMore()
 		js.writeObjectField("cmdline").writeEscapeString(ps.Cmdline).writeMore()
-		js.writeObjectField("exe").writeEscapeString(ps.Exe).writeMore()
+		js.writeObjectField("exe").writeEscapeString(ps.GetExe()).writeMore()
 		js.writeObjectField("cwd").writeEscapeString(ps.Cwd).writeMore()
 		js.writeObjectField("sid").writeEscapeString(ps.SID).writeMore()
 
@@ -533,7 +533,7 @@ func (e *Event) MarshalJSON() []byte {
 
 		js.writeObjectField("sessionid").writeUint32(ps.SessionID)
 
-		parent := ps.Parent
+		parent := ps.GetParent()
 		if parent != nil {
 			js.writeMore()
 			js.writeObjectField("parent")
@@ -541,7 +541,7 @@ func (e *Event) MarshalJSON() []byte {
 
 			js.writeObjectField("name").writeString(parent.Name).writeMore()
 			js.writeObjectField("cmdline").writeEscapeString(parent.Cmdline).writeMore()
-			js.writeObjectField("exe").writeEscapeString(parent.Exe).writeMore()
+			js.writeObjectField("exe").writeEscapeString(parent.GetExe()).writeMore()
 			js.writeObjectField("cwd").writeEscapeString(parent.Cwd).writeMore()
 			js.writeObjectField("sid").writeEscapeString(parent.SID)
 
@@ -605,8 +605,9 @@ func (e *Event) MarshalJSON() []byte {
 			js.writeObjectField("modules")
 			js.writeArrayStart()
 
-			for i, m := range ps.Modules {
-				writeMore := js.shouldWriteMore(i, len(ps.Modules))
+			mods := ps.GetModules()
+			for i, m := range mods {
+				writeMore := js.shouldWriteMore(i, len(mods))
 				js.writeObjectStart()
 				js.writeObjectField("name").writeEscapeString(m.Name).writeMore()
 				js.writeObjectField("size").writeUint64(m.Size)
@@ -643,12 +644,12 @@ func (e *Event) MarshalJSON() []byte {
 			}
 			// end handles
 			js.writeArrayEnd()
-			if SerializePE && ps.PE != nil {
+			if SerializePE && ps.GetPE() != nil {
 				js.writeMore()
 			}
 		}
 
-		pe := ps.PE
+		pe := ps.GetPE()
 		if SerializePE && pe != nil {
 			// start PE
 			js.writeObjectField("pe")

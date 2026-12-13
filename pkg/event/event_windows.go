@@ -282,9 +282,10 @@ func (e *Event) SignatureKey() signature.Key {
 		return signature.MakeKey(e.GetParamAsString(params.ModulePath), e.GetParamAsUint64(params.ModuleSize), e.GetParamAsUint32(params.ModuleCheckSum), e.GetParamAsUint32(params.ModuleTimeDateStamp))
 	}
 
-	if e.PS != nil && e.PS.PE != nil {
-		pe := e.PS.PE
-		return signature.MakeKey(e.PS.Exe, uint64(pe.ImageSize), pe.ImageChecksum, pe.TimedateStamp)
+	if e.PS != nil {
+		if pe := e.PS.GetPE(); pe != nil {
+			return signature.MakeKey(e.PS.GetExe(), uint64(pe.ImageSize), pe.ImageChecksum, pe.TimedateStamp)
+		}
 	}
 
 	return signature.Key{}

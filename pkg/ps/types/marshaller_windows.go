@@ -45,8 +45,9 @@ func (ps *PS) Marshal() []byte {
 	b = append(b, bytes.WriteUint16(uint16(len(ps.Cmdline)))...)
 	b = append(b, ps.Cmdline...)
 	// write full executable path
-	b = append(b, bytes.WriteUint16(uint16(len(ps.Exe)))...)
-	b = append(b, ps.Exe...)
+	exe := ps.GetExe()
+	b = append(b, bytes.WriteUint16(uint16(len(exe)))...)
+	b = append(b, exe...)
 	// write current working directory
 	b = append(b, bytes.WriteUint16(uint16(len(ps.Cwd)))...)
 	b = append(b, ps.Cwd...)
@@ -83,8 +84,8 @@ func (ps *PS) Marshal() []byte {
 	}
 
 	// write the PE metadata
-	if ps.PE != nil {
-		buf := ps.PE.Marshal()
+	if p := ps.GetPE(); p != nil {
+		buf := p.Marshal()
 		sec := section.New(section.PE, capver.PESecV2, 0, uint32(len(buf)))
 		b = append(b, sec[:]...)
 		b = append(b, buf...)
