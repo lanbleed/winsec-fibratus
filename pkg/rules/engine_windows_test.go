@@ -23,6 +23,7 @@ package rules
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -102,6 +103,22 @@ func newConfig(fromFiles ...string) *config.Config {
 }
 
 func compileRules(t *testing.T, e *Engine) {
+	t.Helper()
+	// The fixtures are relative globs: a test binary started outside the
+	// package directory silently loads zero rules (filepath.Glob matches
+	// nothing without an error) and Compile returns a nil result. Fail with
+	// the cause instead (sec-tool#1335).
+	for _, p := range e.config.Filters.Rules.FromPaths {
+		if p == "" {
+			continue
+		}
+		m, err := filepath.Glob(p)
+		require.NoError(t, err)
+		if len(m) == 0 {
+			wd, _ := os.Getwd()
+			t.Fatalf("rule fixture glob %q matches no file in %q: run the test binary with the package directory (pkg/rules) as working directory", p, wd)
+		}
+	}
 	rs, err := e.Compile()
 	require.NoError(t, err)
 	require.NotNil(t, rs)

@@ -21,6 +21,7 @@
 package rules
 
 import (
+	"errors"
 	"net"
 	"strconv"
 	"testing"
@@ -1032,6 +1033,12 @@ func TestSequenceBoundFieldsWithFunctions(t *testing.T) {
 	}
 
 	key, err := registry.OpenKey(registry.CURRENT_USER, "Volatile Environment", registry.SET_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		// HKCU\Volatile Environment exists only in an interactive logon
+		// session; a service/WinRM session (session 0) has none, and the
+		// test must not create keys on the host (sec-tool#1335).
+		t.Skip(`HKCU\Volatile Environment missing: no interactive logon session (service/WinRM, session 0); get_reg_value needs it`)
+	}
 	require.NoError(t, err)
 	defer key.Close()
 
