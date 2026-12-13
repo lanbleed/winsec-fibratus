@@ -121,6 +121,7 @@ type golden struct {
 
 func goldenEvent(evt *event.Event) golden {
 	g := golden{
+		Name:   evt.Type.String(),
 		PID:    evt.PID,
 		Tid:    evt.Tid,
 		Seq:    evt.Seq,

@@ -73,7 +73,7 @@ func TestStartupReplayAndLateSnapshot(t *testing.T) {
 	select {
 	case evt := <-es.Events():
 		assert.Equal(t, event.Execve, evt.Type)
-		assert.Equal(t, uint64(42), evt.PID)
+		assert.Equal(t, uint32(42), evt.PID)
 		require.NotNil(t, evt.PS)
 		assert.Equal(t, "hot-a", evt.PS.Name)
 		assert.Equal(t, uint64(100), evt.PS.StartBootTime)

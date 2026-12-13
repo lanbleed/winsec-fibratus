@@ -103,7 +103,9 @@ var table = [MaxEvent]Info{
 
 // GetTypesInfo returns event types metadata excluding only-state events.
 func GetTypesInfo() []Info {
-	t := table[:]
+	// Work on a copy: DeleteFunc/SortFunc on table[:] would reorder and zero
+	// the global table that Type.String/ParseType index into.
+	t := slices.Clone(table[:])
 	t = slices.DeleteFunc(t, func(info Info) bool {
 		return info.Flags&OnlyState != 0 || info.Name == ""
 	})
