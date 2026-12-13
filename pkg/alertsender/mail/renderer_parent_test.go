@@ -9,6 +9,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 )
 
@@ -21,11 +22,16 @@ func TestRenderHTMLTemplateParentOnce(t *testing.T) {
 			Title:    "t",
 			Severity: alertsender.Normal,
 			Events: []*event.Event{{
-				Type:      event.CreateProcess,
+				Type:      event.CreateFile,
 				Timestamp: time.Now(),
-				Params:    event.Params{},
-				Metadata:  map[event.MetadataKey]any{},
-				PS:        &pstypes.PS{PID: 10, Ppid: 77, Name: "child.exe", Exe: `C:\c\child.exe`, Parent: parent},
+				Params: event.Params{
+					params.FileObject:    {Name: params.FileObject, Type: params.Uint64, Value: uint64(1)},
+					params.FilePath:      {Name: params.FilePath, Type: params.UnicodeString, Value: `C:\x\file.txt`},
+					params.FileType:      {Name: params.FileType, Type: params.AnsiString, Value: "file"},
+					params.FileOperation: {Name: params.FileOperation, Type: params.Enum, Value: uint32(1)},
+				},
+				Metadata: map[event.MetadataKey]any{},
+				PS:       &pstypes.PS{PID: 10, Ppid: 77, Name: "child.exe", Exe: `C:\c\child.exe`, Parent: parent},
 			}},
 		})
 		if err != nil {
