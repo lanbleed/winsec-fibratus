@@ -68,7 +68,7 @@ func (m memProcessor) ProcessEvent(e *event.Event) (*event.Event, bool, error) {
 		}
 		proc := m.psnap.FindAndPut(pid)
 		if proc != nil {
-			e.AppendParam(params.Exe, params.Path, proc.Exe)
+			e.AppendParam(params.Exe, params.Path, proc.GetExe())
 			e.AppendParam(params.ProcessName, params.AnsiString, proc.Name)
 		}
 		return e, false, nil

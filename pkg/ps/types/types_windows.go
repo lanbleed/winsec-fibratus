@@ -565,14 +565,13 @@ func (ps *PS) RemoveHandle(handle windows.Handle) {
 
 // AddModule adds a new module to this process state.
 func (ps *PS) AddModule(mod Module) {
-	ps.RLock()
-	m := ps.FindModuleByAddr(mod.BaseAddress)
-	ps.RUnlock()
-	if m != nil {
-		return
-	}
+	// check and append in one critical section: two concurrent adds of
+	// the same base address must not both pass the check.
 	ps.Lock()
 	defer ps.Unlock()
+	if ps.indexModuleByAddr(mod.BaseAddress) >= 0 {
+		return
+	}
 	ps.Modules = append(ps.Modules, mod)
 }
 
@@ -588,26 +587,40 @@ func (ps *PS) RemoveModule(addr va.Address) {
 	}
 }
 
-// FindModule finds the module by name.
+// FindModule finds the module by name. It returns a copy: the live slice
+// is compacted in place by RemoveModule.
 func (ps *PS) FindModule(path string) *Module {
 	ps.RLock()
 	defer ps.RUnlock()
 	for i := range ps.Modules {
 		if filepath.Base(ps.Modules[i].Name) == filepath.Base(path) {
-			return &ps.Modules[i]
+			mod := ps.Modules[i]
+			return &mod
 		}
 	}
 	return nil
 }
 
-// FindModuleByAddr finds the module by its base address.
+// FindModuleByAddr finds the module by its base address and returns a copy.
 func (ps *PS) FindModuleByAddr(addr va.Address) *Module {
-	for i := range ps.Modules {
-		if ps.Modules[i].BaseAddress == addr {
-			return &ps.Modules[i]
-		}
+	ps.RLock()
+	defer ps.RUnlock()
+	if i := ps.indexModuleByAddr(addr); i >= 0 {
+		mod := ps.Modules[i]
+		return &mod
 	}
 	return nil
+}
+
+// indexModuleByAddr returns the index of the module at addr or -1.
+// The caller holds the process lock.
+func (ps *PS) indexModuleByAddr(addr va.Address) int {
+	for i := range ps.Modules {
+		if ps.Modules[i].BaseAddress == addr {
+			return i
+		}
+	}
+	return -1
 }
 
 var queryLiveModules = func(pid uint32) []sys.ProcessModule {
@@ -647,7 +660,9 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 		}
 
 		ps.Lock()
-		ps.Modules = append(ps.Modules, *mod)
+		if ps.findModuleByVa(addr) == nil {
+			ps.Modules = append(ps.Modules, *mod)
+		}
 		ps.Unlock()
 
 		return mod
@@ -656,12 +671,14 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 	return nil
 }
 
+// findModuleByVa returns a copy of the module whose range contains addr.
+// The caller holds the process lock.
 func (ps *PS) findModuleByVa(addr va.Address) *Module {
 	for i := range ps.Modules {
 		end := ps.Modules[i].BaseAddress.Inc(ps.Modules[i].Size)
 		if addr >= ps.Modules[i].BaseAddress && addr < end {
-			mod := &ps.Modules[i]
-			return mod
+			mod := ps.Modules[i]
+			return &mod
 		}
 	}
 	return nil

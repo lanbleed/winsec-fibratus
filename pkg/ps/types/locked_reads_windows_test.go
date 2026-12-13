@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/rabbitstack/fibratus/pkg/pe"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 )
 
@@ -67,4 +68,74 @@ func TestLockedReadsTokenAndModules(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+// SetPEIfNil: the first stored PE wins, later lazy parses get it back, and
+// concurrent publishers all observe the same pointer (review #4).
+func TestSetPEIfNilFirstWriterWins(t *testing.T) {
+	ps := &PS{PID: 9}
+	first, second := &pe.PE{NumberOfSections: 1}, &pe.PE{NumberOfSections: 2}
+	if got := ps.SetPEIfNil(first); got != first {
+		t.Fatalf("first SetPEIfNil returned %p, want %p", got, first)
+	}
+	if got := ps.SetPEIfNil(second); got != first {
+		t.Fatalf("second SetPEIfNil returned %p, want the first PE %p", got, first)
+	}
+	if got := ps.GetPE(); got != first {
+		t.Fatalf("GetPE = %p, want %p", got, first)
+	}
+
+	ps2 := &PS{PID: 10}
+	const n = 16
+	got := make([]*pe.PE, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			got[i] = ps2.SetPEIfNil(&pe.PE{NumberOfSections: uint16(i)})
+			_ = ps2.GetPE()
+		}(i)
+	}
+	wg.Wait()
+	for i := 1; i < n; i++ {
+		if got[i] != got[0] {
+			t.Fatalf("publisher %d saw %p, publisher 0 saw %p", i, got[i], got[0])
+		}
+	}
+}
+
+// FindModule/FindModuleByAddr/FindModuleByVa return copies: a caller that
+// holds the result must not see (or cause) changes of the live slice, and
+// AddModule must not add the same base address twice under concurrency.
+func TestFindModuleReturnsCopyAndAddModuleOnce(t *testing.T) {
+	ps := &PS{PID: 11, Threads: map[uint32]Thread{}}
+	ps.AddModule(Module{Name: `C:\x\a.dll`, BaseAddress: va.Address(0x1000), Size: 0x100})
+
+	for name, m := range map[string]*Module{
+		"FindModule":       ps.FindModule(`a.dll`),
+		"FindModuleByAddr": ps.FindModuleByAddr(va.Address(0x1000)),
+		"FindModuleByVa":   ps.FindModuleByVa(va.Address(0x1010)),
+	} {
+		if m == nil {
+			t.Fatalf("%s: module not found", name)
+		}
+		m.Name = "changed-by-caller"
+		if live := ps.GetModules(); live[0].Name != `C:\x\a.dll` {
+			t.Fatalf("%s returned a pointer into the live slice: %q", name, live[0].Name)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ps.AddModule(Module{Name: `C:\x\b.dll`, BaseAddress: va.Address(0x2000), Size: 0x100})
+		}()
+	}
+	wg.Wait()
+	if n := len(ps.GetModules()); n != 2 {
+		t.Fatalf("modules = %d, want 2 (a.dll + one b.dll)", n)
+	}
 }

@@ -56,7 +56,7 @@ func (p psProcessor) ProcessEvent(e *event.Event) (*event.Event, bool, error) {
 		}
 		proc := p.psnap.FindAndPut(pid)
 		if proc != nil {
-			e.AppendParam(params.Exe, params.UnicodeString, proc.Exe)
+			e.AppendParam(params.Exe, params.UnicodeString, proc.GetExe())
 		}
 		if !e.IsTerminateThread() {
 			return e, false, p.psnap.AddThread(e)
@@ -74,7 +74,7 @@ func (p psProcessor) ProcessEvent(e *event.Event) (*event.Event, bool, error) {
 		}
 		proc := p.psnap.FindAndPut(pid)
 		if proc != nil {
-			e.AppendParam(params.Exe, params.Path, proc.Exe)
+			e.AppendParam(params.Exe, params.Path, proc.GetExe())
 			e.AppendParam(params.ProcessName, params.AnsiString, proc.Name)
 		}
 

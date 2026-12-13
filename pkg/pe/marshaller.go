@@ -96,8 +96,8 @@ func (pe *PE) Marshal() []byte {
 	// signature and cert data
 	b = append(b, convert.Btoi(pe.IsSigned()))
 	b = append(b, convert.Btoi(pe.IsTrusted()))
-	if pe.Cert != nil {
-		crt := pe.Cert.Marshal()
+	if cert := pe.Certificate(); cert != nil {
+		crt := cert.Marshal()
 		b = append(b, bytes.WriteUint32(uint32(len(crt)))...)
 		b = append(b, crt...)
 	} else {

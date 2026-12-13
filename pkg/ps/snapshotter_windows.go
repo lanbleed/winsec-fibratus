@@ -367,7 +367,9 @@ func (s *snapshotter) FindModule(addr va.Address) (bool, *pstypes.Module) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, proc := range s.procs {
-		for _, mod := range proc.Modules {
+		// proc.Modules is also appended to under proc.Lock only
+		// (PS.FindModuleByVa), so s.mu alone does not guard it.
+		for _, mod := range proc.GetModules() {
 			if mod.BaseAddress == addr {
 				return true, &mod
 			}
@@ -381,7 +383,7 @@ func (s *snapshotter) FindAllModules() map[string]pstypes.Module {
 	defer s.mu.RUnlock()
 	mods := make(map[string]pstypes.Module)
 	for _, proc := range s.procs {
-		for _, mod := range proc.Modules {
+		for _, mod := range proc.GetModules() {
 			if _, ok := mods[mod.Name]; ok {
 				continue
 			}

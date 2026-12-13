@@ -325,8 +325,8 @@ func (s *Symbolizer) processCallstack(e *event.Event) error {
 		if addr != 0 {
 			mod := e.PS.FindModuleByVa(addr)
 			// perform lookup against parent modules
-			if mod == nil && e.PS.Parent != nil {
-				mod = e.PS.Parent.FindModuleByVa(addr)
+			if parent := e.PS.GetParent(); mod == nil && parent != nil {
+				mod = parent.FindModuleByVa(addr)
 			}
 			symbol := s.symbolizeAddress(pid, addr, mod)
 
@@ -438,8 +438,8 @@ func (s *Symbolizer) produceFrame(addr va.Address, e *event.Event) callstack.Fra
 	if ps != nil {
 		mod := ps.FindModuleByVa(addr)
 		// perform lookup against parent modules
-		if mod == nil && ps.Parent != nil {
-			mod = ps.Parent.FindModuleByVa(addr)
+		if parent := ps.GetParent(); mod == nil && parent != nil {
+			mod = parent.FindModuleByVa(addr)
 		}
 
 		if mod != nil {

@@ -74,7 +74,7 @@ func (i *indirectSyscall) tryResolveSyscallStubOffsets(e *event.Event) error {
 
 	var ntdllBase va.Address
 	if e.PS != nil {
-		for _, mod := range e.PS.Modules {
+		for _, mod := range e.PS.GetModules() {
 			if mod.IsNTDLL() {
 				ntdllBase = mod.BaseAddress
 			}

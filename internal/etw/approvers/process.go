@@ -71,10 +71,14 @@ func (p *proc) Approve(r *etw.EventRecord) (*etw.EventRecord, bool) {
 	// or the executable path is not resolve,
 	// the event is approved
 	ok, ps := p.psnap.Find(pid)
-	if !ok || ps == nil || ps.Exe == "" {
+	if !ok || ps == nil {
 		return r, true
 	}
-	if p.approveExecutable(ps.Exe) {
+	exe := ps.GetExe()
+	if exe == "" {
+		return r, true
+	}
+	if p.approveExecutable(exe) {
 		procApproverApprovals.Add(1)
 		return r, true
 	}

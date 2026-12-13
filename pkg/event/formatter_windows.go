@@ -43,19 +43,19 @@ func (f *Formatter) Format(evt *Event) []byte {
 		values[proc] = ps.Name
 		values[ppid] = strconv.FormatUint(uint64(ps.Ppid), 10)
 		values[cwd] = ps.Cwd
-		values[exe] = ps.Exe
+		values[exe] = ps.GetExe()
 		values[cmd] = ps.Cmdline
 		values[sid] = ps.SID
-		parent := ps.Parent
+		parent := ps.GetParent()
 
 		if parent != nil {
 			values[pproc] = parent.Name
-			values[pexe] = parent.Exe
+			values[pexe] = parent.GetExe()
 			values[pcmd] = parent.Cmdline
 		}
 
-		if ps.PE != nil {
-			values[pe] = ps.PE.String()
+		if p := ps.GetPE(); p != nil {
+			values[pe] = p.String()
 		}
 	}
 
@@ -105,13 +105,13 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		if ps == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.White, ps.Exe)
+		return colorizer.Span(colorizer.White, ps.GetExe())
 	case pexe:
 		ps := e.PS
-		if ps == nil || ps.Parent == nil {
+		if ps == nil || ps.GetParent() == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.White, ps.Parent.Exe)
+		return colorizer.Span(colorizer.White, ps.GetParent().GetExe())
 	case cmd:
 		ps := e.PS
 		if ps == nil {
@@ -120,10 +120,10 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		return colorizer.Span(colorizer.White, ps.Cmdline)
 	case pcmd:
 		ps := e.PS
-		if ps == nil || ps.Parent == nil {
+		if ps == nil || ps.GetParent() == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.White, ps.Parent.Cmdline)
+		return colorizer.Span(colorizer.White, ps.GetParent().Cmdline)
 	case cwd:
 		ps := e.PS
 		if ps == nil {
@@ -132,20 +132,20 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		return colorizer.Span(colorizer.White, ps.Cwd)
 	case pproc:
 		ps := e.PS
-		if ps == nil || ps.Parent == nil {
+		if ps == nil || ps.GetParent() == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.Green, ps.Parent.Name)
+		return colorizer.Span(colorizer.Green, ps.GetParent().Name)
 	case sid:
 		if e.PS == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
 		return colorizer.Span(colorizer.Gray, e.PS.SID)
 	case pe:
-		if e.PS == nil || e.PS.PE == nil {
+		if e.PS == nil || e.PS.GetPE() == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.Magenta, e.PS.PE.String())
+		return colorizer.Span(colorizer.Magenta, e.PS.GetPE().String())
 	case typ:
 		return e.Type.color()
 	case cat:
